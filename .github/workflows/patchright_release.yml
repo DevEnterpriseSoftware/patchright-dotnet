@@ -13,6 +13,9 @@
 
 name: Build and Publish Patchright .NET
 
+permissions:
+  contents: read
+
 on:
   # Run daily at 8:00 AM UTC
   schedule:

@@ -5,6 +5,9 @@
 
 name: Test Patchright .NET
 
+permissions:
+  contents: read
+
 on:
   push:
     branches: [master]
