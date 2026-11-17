@@ -41,7 +41,7 @@
 - 📌 **ISP proxies**: static IPs for long sessions
 - 🌐 **IPv4 and IPv6** datacenter proxies
 - 📱 **Mobile proxies** for the most sensitive targets
-- 💸 **Coupon** for Patchright .NET users: **PHYNED_109550**
+- 💸 **15% off coupon** for Patchright .NET users: **PATCHRIGHT**
 
 </details>
 
