@@ -24,9 +24,26 @@
 
 #### Patchright is a patched and undetected version of the Playwright Testing and Automation Framework for .NET. </br> It can be used as a drop-in replacement for Playwright.
 
-> [!NOTE]  
+> [!NOTE]
 > This repository serves the Patchright .NET Package. To use Patchright with Python or NodeJS, check out the [Python Package](https://github.com/Kaliiiiiiiiii-Vinyzu/patchright-python) or the [NodeJS Package](https://github.com/Kaliiiiiiiiii-Vinyzu/patchright-nodejs).
 > Also check out the main [Patchright Driver Repository](https://github.com/Kaliiiiiiiiii-Vinyzu/patchright)
+
+---
+
+<details open id="sponsors">
+<summary><h3>Sponsor</h3></summary>
+
+[<img height="90" alt="Proxy-Seller logo" src="docs/assets/proxy-seller-logo.png" />](https://proxy-seller.com/?partner=2DF69787C9FD490A)
+
+#### [Proxy-Seller](https://proxy-seller.com/?partner=2DF69787C9FD490A): residential, ISP, IPv4/IPv6 and mobile proxies for browser automation
+
+- 🏠 **Residential proxies** for scraping and multi-account work
+- 📌 **ISP proxies**: static IPs for long sessions
+- 🌐 **IPv4 and IPv6** datacenter proxies
+- 📱 **Mobile proxies** for the most sensitive targets
+- 💸 **Coupon** for Patchright .NET users: **PHYNED_109550**
+
+</details>
 
 ---
 
@@ -49,7 +66,7 @@ dotnet add package Patchright
 ## Usage
 #### Instead of using the Microsoft.Playwright package just install the Patchright package instead. Patchright is a drop-in-replacement for Playwright!
 
-> [!WARNING]  
+> [!WARNING]
 > Patchright only patches CHROMIUM based browsers. Firefox and Webkit are not supported.
 
 ```csharp
@@ -75,7 +92,7 @@ To be completely undetected, use the following configuration:
 ```csharp
 await using var context = await playwright.Chromium.LaunchPersistentContextAsync(
     userDataDir: "./user-data",
-    new BrowserTypeLaunchPersistentContextOptions 
+    new BrowserTypeLaunchPersistentContextOptions
     {
         Channel = "chrome",
         Headless = false,
@@ -84,7 +101,7 @@ await using var context = await playwright.Chromium.LaunchPersistentContextAsync
     });
 ```
 
-> [!NOTE]  
+> [!NOTE]
 > We recommend using Google Chrome instead of Chromium.
 > You can install it via `./playwright.ps1 install --with-deps chrome` (or via any other installation method) and use it with `Channel = "chrome"`.
 
@@ -146,7 +163,7 @@ See the original [Playwright .NET Documentation](https://playwright.dev/dotnet/d
 - Added `isolatedContext` to choose Execution Context (Main/Isolated). `bool` (*optional*, Defaults to `true`)
 ```diff
 Task<T> EvaluateAsync<T>(
-    string expression, 
+    string expression,
     object? arg = default,
 +   bool isolatedContext = true);
 ```
@@ -155,7 +172,7 @@ Task<T> EvaluateAsync<T>(
 - Added `isolatedContext` to choose Execution Context (Main/Isolated). `bool` (*optional*, Defaults to `true`)
 ```diff
 Task<IJSHandle> EvaluateHandleAsync(
-    string expression, 
+    string expression,
     object? arg = default,
 +   bool isolatedContext = true);
 ```
@@ -164,7 +181,7 @@ Task<IJSHandle> EvaluateHandleAsync(
 - Added `isolatedContext` to choose Execution Context (Main/Isolated). `bool` (*optional*, Defaults to `true`)
 ```diff
 Task<IJSHandle> EvaluateAllAsync(
-    string expression, 
+    string expression,
     object? arg = default,
 +   bool isolatedContext = true);
 ```
@@ -225,7 +242,7 @@ Patchright is licensed [Apache 2.0](https://choosealicense.com/licenses/apache-2
 
 This repository is provided for **educational purposes only**. \
 No warranties are provided regarding accuracy, completeness, or suitability for any purpose. **Use at your own risk**—the authors and maintainers assume **no liability** for **any damages**, **legal issues**, or **warranty breaches** resulting from use, modification, or distribution of this code.\
-**Any misuse or legal violations are the sole responsibility of the user**. 
+**Any misuse or legal violations are the sole responsibility of the user**.
 
 ---
 
