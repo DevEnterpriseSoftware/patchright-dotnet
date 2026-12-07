@@ -51,6 +51,7 @@ jobs:
     name: Check Versions
     runs-on: ubuntu-latest
     outputs:
+      should_build: ${{ steps.decide.outputs.should_build }}
       target_version: ${{ steps.decide.outputs.target_version }}
       nuget_exists: ${{ steps.decide.outputs.nuget_exists }}
       is_driver_update: ${{ steps.decide.outputs.is_driver_update }}
@@ -107,13 +108,22 @@ jobs:
             echo "Target version: $TARGET_VERSION"
           fi
           
-          # Check if driver is available
+          # Check if driver is available. Playwright is often ahead of the Patchright patches
+          # (sometimes for weeks), so this is expected: warn and skip the remaining jobs.
+          # Real lookup failures (npm/API errors) still fail inside the get-versions action.
           if [ "$DRIVER_AVAILABLE" != "true" ]; then
             echo ""
-          echo "::error::Cannot build: No compatible patchright-core package found on npm for version $PLAYWRIGHT_MAJOR_MINOR"
-          echo "Waiting for a matching patchright-core version to be published on npm"
-            exit 1
+            MESSAGE="No compatible patchright-core package on npm yet for Playwright $PLAYWRIGHT_MAJOR_MINOR ($PLAYWRIGHT). Skipping build, release and publish."
+            echo "::warning title=Waiting for patchright-core $PLAYWRIGHT_MAJOR_MINOR::$MESSAGE"
+            {
+              echo "### ⏳ Waiting for patchright-core $PLAYWRIGHT_MAJOR_MINOR"
+              echo ""
+              echo "$MESSAGE"
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "should_build=false" >> $GITHUB_OUTPUT
+            exit 0
           fi
+          echo "should_build=true" >> $GITHUB_OUTPUT
           
           # Check if target version already exists on NuGet
           NUGET_EXISTS=false
@@ -142,10 +152,11 @@ jobs:
           echo "nuget_exists=$NUGET_EXISTS" >> $GITHUB_OUTPUT
           echo "is_driver_update=$IS_DRIVER_UPDATE" >> $GITHUB_OUTPUT
 
-  # Job 2: Build the package (always runs)
+  # Job 2: Build the package (skipped while no compatible patchright-core driver exists)
   build:
     name: Build Patchright .NET
     needs: check-versions
+    if: needs.check-versions.outputs.should_build == 'true'
     runs-on: windows-latest
     outputs:
       package_version: ${{ needs.check-versions.outputs.target_version }}
@@ -202,7 +213,7 @@ jobs:
   release:
     name: Create GitHub Release
     needs: [check-versions, build]
-    if: needs.check-versions.outputs.nuget_exists != 'true'
+    if: needs.check-versions.outputs.should_build == 'true' && needs.check-versions.outputs.nuget_exists != 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -287,7 +298,7 @@ jobs:
   publish-nuget:
     name: Publish to NuGet.org
     needs: [check-versions, build]
-    if: github.event.inputs.nuget_publish == 'true' && needs.check-versions.outputs.nuget_exists != 'true'
+    if: needs.check-versions.outputs.should_build == 'true' && github.event.inputs.nuget_publish == 'true' && needs.check-versions.outputs.nuget_exists != 'true'
     runs-on: ubuntu-latest
     
     steps:
