@@ -31,7 +31,7 @@
 ---
 
 <details open id="sponsors">
-<summary><h3>Sponsor</h3></summary>
+<summary><h2>Sponsors</h2></summary>
 
 [<img height="90" alt="Proxy-Seller logo" src="docs/assets/proxy-seller-logo.png" />](https://proxy-seller.com/?partner=2DF69787C9FD490A)
 
@@ -42,6 +42,16 @@
 - 🌐 **IPv4 and IPv6** datacenter proxies
 - 📱 **Mobile proxies** for the most sensitive targets
 - 💸 **15% off coupon** for Patchright .NET users: **PATCHRIGHT**
+
+---
+<br>
+
+[<img width="520" alt="Byteful banner" src="docs/assets/byteful-banner.png" />](https://byteful.com/?utm_source=github&utm_medium=github-sponsor&utm_campaign=patchright_dot_net_github_sponsorship)
+
+#### [Byteful](https://byteful.com/?utm_source=github&utm_medium=github-sponsor&utm_campaign=patchright_dot_net_github_sponsorship): ethical residential, mobile, ISP and datacenter proxies
+
+Byteful supplies ethical residential, mobile, ISP, and datacenter proxies, plus scraping and AI automation tools. Use code **PATCHRIGHTNET10**: 10% off
+ residential proxies.
 
 </details>
 
