@@ -58,12 +58,16 @@ jobs:
             $driverVersion = "${{ steps.versions.outputs.driver_version }}"
           }
           
+          # Capped to the newest Playwright line Patchright.cs supports (see max_playwright_version in get-versions).
+          $playwrightVersion = "${{ steps.versions.outputs.playwright_major_minor }}"
+          Write-Host "Running tests against Playwright .NET release-$playwrightVersion" -ForegroundColor Cyan
+
           if ($driverVersion) {
             Write-Host "Running tests with driver version: $driverVersion" -ForegroundColor Cyan
-            .\test.ps1 -DriverVersion $driverVersion
+            .\test.ps1 -DriverVersion $driverVersion -PlaywrightVersion $playwrightVersion
           } else {
             Write-Host "Running tests with default driver version" -ForegroundColor Cyan
-            .\test.ps1
+            .\test.ps1 -PlaywrightVersion $playwrightVersion
           }
       
       - name: Upload test results

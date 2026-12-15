@@ -40,6 +40,10 @@ if (!Directory.Exists(playwrightPath))
   return;
 }
 
+// The upstream Playwright version, read before Version.props is patched. Used as the driver version when none is given.
+var upstreamVersion = XDocument.Load(Path.Combine(playwrightPath, "src", "Common", "Version.props"))
+  .Descendants("AssemblyVersion").FirstOrDefault()?.Value;
+
 ////////////////////////////////////////////////////////////////////////
 
 try
@@ -226,6 +230,13 @@ void PatchDriverDownloader()
 {
   var driverDownloaderPath = Path.Combine(playwrightPath, "src", "tools", "Playwright.Tooling", "DriverDownloader.cs");
 
+  if (!File.Exists(driverDownloaderPath))
+  {
+    // Playwright 1.66+ removed the Tooling project and builds the driver from a microsoft/playwright checkout instead.
+    PatchBuildDriverScript();
+    return;
+  }
+
   Console.WriteLine($"Patching DriverDownloader file: {driverDownloaderPath}");
 
   // Playwright <= 1.62: direct registry download.
@@ -267,6 +278,69 @@ void PatchDriverDownloader()
   }
 
   File.WriteAllText(driverDownloaderPath, content);
+}
+
+// Playwright 1.66+: utils/build_driver.js clones microsoft/playwright at the commit in DRIVER_VERSION, builds it and
+// packs playwright-core into src/Playwright/.drivers/package. Patchright ships the published patchright-core npm
+// package instead, so skip the clone and build, `npm pack patchright-core@<version>` and keep the Node.js downloads.
+void PatchBuildDriverScript()
+{
+  var buildDriverPath = Path.Combine(playwrightPath, "utils", "build_driver.js");
+  var driverVersionFilePath = Path.Combine(playwrightPath, "DRIVER_VERSION");
+
+  Console.WriteLine($"Patching driver build script: {buildDriverPath}");
+
+  if (!File.Exists(buildDriverPath))
+  {
+    throw new InvalidOperationException($"Neither DriverDownloader.cs nor {buildDriverPath} was found. Playwright has probably changed how it fetches the driver.");
+  }
+
+  var version = string.IsNullOrWhiteSpace(driverVersion) ? upstreamVersion : driverVersion;
+  if (string.IsNullOrWhiteSpace(version) || !Regex.IsMatch(version, @"^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$"))
+  {
+    throw new InvalidOperationException($"Could not determine a valid patchright-core driver version (got '{version}'). Pass -DriverVersion.");
+  }
+
+  const string DriverVersionCheck = "if (!/^[0-9a-f]{40}$/.test(driverVersion))";
+  const string CheckoutCall = "  await checkoutUpstream(driverVersion);\n";
+  const string BuildCall = "buildPlaywrightPackage(driversDirectory, driverVersion),";
+  const string DownloadFunctionAnchor = "async function download(url, destination) {";
+
+  var content = File.ReadAllText(buildDriverPath).ReplaceLineEndings("\n");
+
+  foreach (var expected in new[] { DriverVersionCheck, CheckoutCall, BuildCall, DownloadFunctionAnchor })
+  {
+    if (!content.Contains(expected, StringComparison.Ordinal))
+    {
+      throw new InvalidOperationException($"Expected snippet '{expected.Trim()}' not found in {buildDriverPath}. Playwright has probably changed how it builds the driver.");
+    }
+  }
+
+  const string PatchrightPackageFunction = """
+    // Patchright: the driver is the published patchright-core npm package, not a build of microsoft/playwright.
+    async function downloadPatchrightPackage(driversDirectory, driverVersion) {
+      await npm(driversDirectory, ['pack', `patchright-core@${driverVersion}`], { npm_config_pack_destination: driversDirectory });
+      const tgzs = fs.readdirSync(driversDirectory).filter(name => /^patchright-core-.*\.tgz$/.test(name));
+      if (tgzs.length !== 1)
+        throw new Error(`npm pack did not produce one patchright-core-*.tgz in ${driversDirectory}`);
+      await untar(driversDirectory, tgzs[0]);
+      fs.rmSync(path.join(driversDirectory, tgzs[0]));
+      console.log(`Extracted patchright-core ${driverVersion}`);
+    }
+
+
+    """;
+
+  content = content
+    .Replace(DriverVersionCheck, "if (!/^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$/.test(driverVersion))", StringComparison.Ordinal)
+    .Replace(CheckoutCall, "", StringComparison.Ordinal)
+    .Replace(BuildCall, "downloadPatchrightPackage(driversDirectory, driverVersion),", StringComparison.Ordinal)
+    .Replace(DownloadFunctionAnchor, PatchrightPackageFunction.ReplaceLineEndings("\n") + DownloadFunctionAnchor, StringComparison.Ordinal);
+
+  File.WriteAllText(buildDriverPath, content);
+
+  // DRIVER_VERSION normally holds a microsoft/playwright commit; it now holds the patchright-core version to pack.
+  File.WriteAllText(driverVersionFilePath, version + "\n");
 }
 
 // Remove sourceURL from being appended to any scripts.

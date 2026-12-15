@@ -23,6 +23,7 @@ param(
     [switch]$Cleanup,
     [string]$DriverVersion,
     [string]$PackageVersion,
+    [string]$PlaywrightVersion,  # Playwright .NET major.minor release branch to build (e.g. 1.64); defaults to the latest release
     [bool]$IsolatedContextDefault = $true  # Default to true, can be overridden for unit tests
 )
 
@@ -91,7 +92,17 @@ Write-Host "============================`n" -ForegroundColor Yellow
 
 Test-Prerequisites
 
-$version = Get-LatestPlaywrightVersion
+if ($PlaywrightVersion) {
+    if ($PlaywrightVersion -notmatch '^\d+\.\d+$') {
+        Write-Error "PlaywrightVersion must be a major.minor version such as 1.64, got '$PlaywrightVersion'"
+        exit 1
+    }
+    $version = $PlaywrightVersion
+    Write-Host "`n[OK] Using requested Playwright version: release-$version" -ForegroundColor Green
+}
+else {
+    $version = Get-LatestPlaywrightVersion
+}
 $playwrightDir = "playwright-dotnet"
 
 # Cleanup if requested
@@ -144,7 +155,18 @@ Write-Host "[OK] Patchright executed successfully" -ForegroundColor Green
 Write-Host "`nDownloading Playwright drivers..." -ForegroundColor Cyan
 Push-Location $playwrightDir
 try {
-    dotnet run --project ./src/tools/Playwright.Tooling/Playwright.Tooling.csproj -- download-drivers --basepath .
+    if (Test-Path ./src/tools/Playwright.Tooling/Playwright.Tooling.csproj) {
+        # Playwright <= 1.64
+        dotnet run --project ./src/tools/Playwright.Tooling/Playwright.Tooling.csproj -- download-drivers --basepath .
+    }
+    else {
+        # Playwright 1.66+: utils/build_driver.js (patched by Patchright.cs to pack patchright-core from npm).
+        if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
+            Write-Error "Node.js is required to fetch the driver for this Playwright version but was not found in PATH."
+            exit 1
+        }
+        node ./utils/build_driver.js
+    }
     if ($LASTEXITCODE -ne 0) {
         Write-Error "Failed to download drivers"
         exit 1

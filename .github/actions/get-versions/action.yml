@@ -1,13 +1,29 @@
 name: 'Get Versions'
 description: 'Gets all version information needed for Patchright .NET builds'
 
+inputs:
+  max_playwright_version:
+    description: >-
+      Newest Playwright .NET major.minor that Patchright.cs can patch. Newer releases are reported via
+      playwright_unsupported_newer and the outputs below are capped to this line. Bump this once a new
+      upstream line is supported. Leave empty to always use the latest release.
+    required: false
+    # Playwright .NET 1.65/1.66 restructured the client (Core/ -> Impl/) and the driver build; the patches need porting.
+    default: '1.64'
+
 outputs:
   playwright_version:
-    description: 'Latest Playwright .NET version (e.g., 1.57.0)'
+    description: 'Latest supported Playwright .NET version (e.g., 1.57.0), capped to max_playwright_version'
     value: ${{ steps.playwright.outputs.version }}
   playwright_major_minor:
-    description: 'Playwright major.minor version (e.g., 1.57)'
+    description: 'Supported Playwright major.minor version (e.g., 1.57), capped to max_playwright_version'
     value: ${{ steps.playwright.outputs.major_minor }}
+  playwright_latest_version:
+    description: 'Latest Playwright .NET release, ignoring max_playwright_version'
+    value: ${{ steps.playwright.outputs.latest_version }}
+  playwright_unsupported_newer:
+    description: 'Whether the latest Playwright .NET release is newer than max_playwright_version (true/false)'
+    value: ${{ steps.playwright.outputs.unsupported_newer }}
   patchright_version:
     description: 'Latest Patchright .NET release version'
     value: ${{ steps.patchright.outputs.version }}
@@ -62,8 +78,6 @@ runs:
               MAJOR_MINOR=$(echo "$VERSION" | cut -d. -f1,2)
               
               echo "Latest Playwright .NET: $VERSION (major.minor: $MAJOR_MINOR)"
-              echo "version=$VERSION" >> $GITHUB_OUTPUT
-              echo "major_minor=$MAJOR_MINOR" >> $GITHUB_OUTPUT
               SUCCESS=true
             else
               echo "ERROR: Invalid JSON response or missing tag_name"
@@ -83,7 +97,35 @@ runs:
           echo "FATAL: Failed to fetch Playwright version after $MAX_RETRIES retries"
           exit 1
         fi
-    
+
+        echo "latest_version=$VERSION" >> $GITHUB_OUTPUT
+
+        # Cap to the newest Playwright line that Patchright.cs supports.
+        MAX_MAJOR_MINOR='${{ inputs.max_playwright_version }}'
+        if [ -n "$MAX_MAJOR_MINOR" ] && [ "$MAJOR_MINOR" != "$MAX_MAJOR_MINOR" ] \
+          && [ "$(printf '%s\n%s\n' "$MAJOR_MINOR" "$MAX_MAJOR_MINOR" | sort -V | tail -1)" = "$MAJOR_MINOR" ]; then
+          echo "Playwright .NET $VERSION is newer than the supported $MAX_MAJOR_MINOR line; capping to $MAX_MAJOR_MINOR"
+          CAPPED=$(curl -sf \
+            -H "Authorization: Bearer ${{ github.token }}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/microsoft/playwright-dotnet/releases?per_page=100" \
+            | jq -r --arg prefix "v$MAX_MAJOR_MINOR." \
+              '[.[] | select(.prerelease | not) | .tag_name | select(startswith($prefix)) | ltrimstr("v")] | sort_by(split(".") | map(tonumber? // 0)) | last // empty')
+          if [ -z "$CAPPED" ]; then
+            echo "FATAL: No Playwright .NET release found for the supported $MAX_MAJOR_MINOR line"
+            exit 1
+          fi
+          echo "Supported Playwright .NET: $CAPPED"
+          VERSION="$CAPPED"
+          MAJOR_MINOR="$MAX_MAJOR_MINOR"
+          echo "unsupported_newer=true" >> $GITHUB_OUTPUT
+        else
+          echo "unsupported_newer=false" >> $GITHUB_OUTPUT
+        fi
+
+        echo "version=$VERSION" >> $GITHUB_OUTPUT
+        echo "major_minor=$MAJOR_MINOR" >> $GITHUB_OUTPUT
+
     - name: Get latest Patchright .NET version
       id: patchright
       shell: bash

@@ -108,6 +108,22 @@ jobs:
             echo "Target version: $TARGET_VERSION"
           fi
           
+          # Skip while the latest Playwright .NET line is newer than what Patchright.cs can patch
+          # (max_playwright_version in the get-versions action). Bump that once the patches are ported.
+          if [ '${{ steps.versions.outputs.playwright_unsupported_newer }}' = "true" ]; then
+            LATEST='${{ steps.versions.outputs.playwright_latest_version }}'
+            echo ""
+            MESSAGE="Playwright .NET $LATEST is newer than the supported $PLAYWRIGHT_MAJOR_MINOR line. Patchright.cs needs porting before it can be built. Skipping build, release and publish."
+            echo "::warning title=Playwright $LATEST not supported yet::$MESSAGE"
+            {
+              echo "### ⏸️ Playwright $LATEST not supported yet"
+              echo ""
+              echo "$MESSAGE"
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "should_build=false" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+
           # Check if driver is available. Playwright is often ahead of the Patchright patches
           # (sometimes for weeks), so this is expected: warn and skip the remaining jobs.
           # Real lookup failures (npm/API errors) still fail inside the get-versions action.

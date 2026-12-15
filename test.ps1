@@ -10,7 +10,8 @@
 #>
 
 param(
-    [string]$DriverVersion
+    [string]$DriverVersion,
+    [string]$PlaywrightVersion  # Playwright .NET major.minor release branch (e.g. 1.64); defaults to the latest release
 )
 
 $ErrorActionPreference = "Stop"
@@ -120,13 +121,16 @@ Write-Host "===========================`n" -ForegroundColor Yellow
 # Step 1: Run build script with cleanup
 Write-Host "Step 1: Running build script..." -ForegroundColor Cyan
 
+$buildArgs = @{ Cleanup = $true; IsolatedContextDefault = $false }
 if ($DriverVersion) {
     Write-Host "Using driver version: $DriverVersion" -ForegroundColor Cyan
-    & .\build.ps1 -Cleanup -DriverVersion $DriverVersion -IsolatedContextDefault $false
+    $buildArgs.DriverVersion = $DriverVersion
 }
-else {
-    & .\build.ps1 -Cleanup -IsolatedContextDefault $false
+if ($PlaywrightVersion) {
+    Write-Host "Using Playwright version: release-$PlaywrightVersion" -ForegroundColor Cyan
+    $buildArgs.PlaywrightVersion = $PlaywrightVersion
 }
+& .\build.ps1 @buildArgs
 if ($LASTEXITCODE -ne 0) {
     Write-Error "Build script failed"
     exit 1
