@@ -11,8 +11,14 @@
 // 2. DRIVER PATCHES: Point to Patchright's modified Chromium driver instead of standard Playwright
 // 3. SCRIPT INJECTION PATCHES: Remove sourceURL comments that reveal automation
 // 4. ISOLATED CONTEXT PATCHES: Add parameter to control JavaScript context isolation
-// 5. ROUTE INJECTION PATCHES: Install routes to intercept and mark init-script document requests
+// 5. ROUTE INJECTION PATCHES: Install routes to intercept and mark init-script document requests (<= 1.64 only)
 // 6. FOCUS CONTROL PATCHES: Add browser launch options for focus behavior control
+//
+// Two source layouts are supported:
+// - Playwright .NET <= 1.64: hand-written client in src/Playwright/Core, requests built as dictionaries.
+// - Playwright .NET 1.65+:   line-by-line port of the JS client in src/Playwright/Impl with generated, typed protocol
+//                            channels. New protocol fields are added to the generated params classes and validators,
+//                            following the patchright-nodejs client patches. Route injection is done by the driver.
 //
 // =================================================================================================
 
@@ -46,6 +52,12 @@ var upstreamVersion = XDocument.Load(Path.Combine(playwrightPath, "src", "Common
 
 ////////////////////////////////////////////////////////////////////////
 
+// Playwright .NET <= 1.64 has the hand-written client in src/Playwright/Core. 1.65+ replaced it with a line-by-line port of
+// the JavaScript client in src/Playwright/Impl that talks to the driver through generated, typed protocol channels.
+var legacyLayout = File.Exists(Path.Combine(playwrightPath, "src", "Playwright", "Core", "Page.cs"));
+Console.WriteLine(legacyLayout ? "Detected the legacy Playwright .NET layout (src/Playwright/Core)." : "Detected the Playwright .NET 1.65+ layout (src/Playwright/Impl).");
+Console.WriteLine();
+
 try
 {
   DisablePackageValidation();
@@ -54,19 +66,35 @@ try
   PatchVersionPropsFile();
   ReplaceReadmeFile();
   PatchDriverDownloader();
-  PatchScriptsHelper();
-  PatchWorker();
-  PatchJSHandle();
-  PatchFrame();
-  PatchLocator();
-  PatchPage();
-  PatchBrowserContext();
-  PatchRouteInitScriptFallback();
-  PatchClock();
-  PatchTracing();
-  PatchOptionsClasses();
-  PatchBrowser();
-  PatchBrowserType();
+
+  if (legacyLayout)
+  {
+    PatchScriptsHelper();
+    PatchWorker();
+    PatchJSHandle();
+    PatchFrame();
+    PatchLocator();
+    PatchPage();
+    PatchBrowserContext();
+    PatchRouteInitScriptFallback();
+    PatchClock();
+    PatchTracing();
+    PatchOptionsClasses();
+    PatchBrowser();
+    PatchBrowserType();
+  }
+  else
+  {
+    // Mirrors the client patches of patchright-nodejs (client_patches/*.ts), which Impl/ ports line by line.
+    // Route injection (InstallInjectRoute / patchrightInitScript) and the Clock/Tracing hooks are gone: since
+    // Patchright 1.65 the driver injects init scripts itself and no longer accepts the patchrightInitScript marker.
+    PatchClientHelperSourceUrl();
+    PatchProtocolIsolatedContext();
+    PatchProtocolFocusControl();
+    PatchImplIsolatedContext();
+    PatchOptionsClasses();
+    PatchImplFocusControl();
+  }
 }
 catch (Exception ex)
 {
@@ -286,7 +314,10 @@ void PatchDriverDownloader()
 void PatchBuildDriverScript()
 {
   var buildDriverPath = Path.Combine(playwrightPath, "utils", "build_driver.js");
-  var driverVersionFilePath = Path.Combine(playwrightPath, "DRIVER_VERSION");
+
+  // DRIVER_VERSION stays untouched: the 1.66+ test fixtures read .upstream/tests at that microsoft/playwright commit.
+  // The patched script reads the patchright-core version from its own file instead.
+  var driverVersionFilePath = Path.Combine(playwrightPath, "PATCHRIGHT_DRIVER_VERSION");
 
   Console.WriteLine($"Patching driver build script: {buildDriverPath}");
 
@@ -301,6 +332,7 @@ void PatchBuildDriverScript()
     throw new InvalidOperationException($"Could not determine a valid patchright-core driver version (got '{version}'). Pass -DriverVersion.");
   }
 
+  const string DriverVersionPathLine = "const driverVersionPath = path.join(basePath, 'DRIVER_VERSION');";
   const string DriverVersionCheck = "if (!/^[0-9a-f]{40}$/.test(driverVersion))";
   const string CheckoutCall = "  await checkoutUpstream(driverVersion);\n";
   const string BuildCall = "buildPlaywrightPackage(driversDirectory, driverVersion),";
@@ -308,7 +340,7 @@ void PatchBuildDriverScript()
 
   var content = File.ReadAllText(buildDriverPath).ReplaceLineEndings("\n");
 
-  foreach (var expected in new[] { DriverVersionCheck, CheckoutCall, BuildCall, DownloadFunctionAnchor })
+  foreach (var expected in new[] { DriverVersionPathLine, DriverVersionCheck, CheckoutCall, BuildCall, DownloadFunctionAnchor })
   {
     if (!content.Contains(expected, StringComparison.Ordinal))
     {
@@ -332,6 +364,7 @@ void PatchBuildDriverScript()
     """;
 
   content = content
+    .Replace(DriverVersionPathLine, "const driverVersionPath = path.join(basePath, 'PATCHRIGHT_DRIVER_VERSION');", StringComparison.Ordinal)
     .Replace(DriverVersionCheck, "if (!/^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$/.test(driverVersion))", StringComparison.Ordinal)
     .Replace(CheckoutCall, "", StringComparison.Ordinal)
     .Replace(BuildCall, "downloadPatchrightPackage(driversDirectory, driverVersion),", StringComparison.Ordinal)
@@ -339,7 +372,6 @@ void PatchBuildDriverScript()
 
   File.WriteAllText(buildDriverPath, content);
 
-  // DRIVER_VERSION normally holds a microsoft/playwright commit; it now holds the patchright-core version to pack.
   File.WriteAllText(driverVersionFilePath, version + "\n");
 }
 
@@ -874,6 +906,258 @@ void PatchBrowserType()
   File.WriteAllText(browserPath, AddDictionaryEntryToMethod(browserCode, "BrowserType", methodNamesToPatch, "focusControl", "options.FocusControl"));
 }
 
+////////////////////////////////////////////////////////////////////////
+// Playwright .NET 1.65+ (src/Playwright/Impl) patches.
+////////////////////////////////////////////////////////////////////////
+
+// Remove sourceURL from being appended to any scripts (patchright-nodejs: clientHelperPatch.ts).
+void PatchClientHelperSourceUrl()
+{
+  var clientHelperPath = Path.Combine(playwrightPath, "src", "Playwright", "Impl", "ClientHelper.cs");
+
+  Console.WriteLine($"Patching ClientHelper file: {clientHelperPath}");
+
+  var root = CSharpSyntaxTree.ParseText(File.ReadAllText(clientHelperPath)).GetRoot();
+  var lineEndingStyle = DetectLineEndingStyle(root);
+  var addSourceUrlMethod = root.GetMethods("AddSourceUrlToScript").FirstOrDefault()
+    ?? throw new InvalidOperationException($"AddSourceUrlToScript not found in {clientHelperPath}.");
+
+  if (addSourceUrlMethod.Body is { } body && body.Statements.Count == 1 && body.Statements[0].ToString() == "return source;")
+  {
+    return;
+  }
+
+  var indentation = addSourceUrlMethod.GetIndentation().ToString();
+  var newMethod = SyntaxFactory.ParseMemberDeclaration(
+      $"internal static string AddSourceUrlToScript(string source, string path){lineEndingStyle}{indentation}{{{lineEndingStyle}{indentation}    return source;{lineEndingStyle}{indentation}}}")!
+    .WithLeadingTrivia(addSourceUrlMethod.GetLeadingTrivia())
+    .WithTrailingTrivia(addSourceUrlMethod.GetTrailingTrivia());
+
+  File.WriteAllText(clientHelperPath, root.ReplaceNode(addSourceUrlMethod, newMethod).ToFullString());
+}
+
+// Add the isolatedContext field to the generated protocol params that the patched driver accepts it on
+// (patchright: protocol/spec/{frame,handles,worker}.yml). The driver evaluates in the main world when it is missing.
+void PatchProtocolIsolatedContext()
+{
+  var paramsClasses = new[]
+  {
+    "FrameEvaluateExpressionParams", "FrameEvaluateExpressionHandleParams", "FrameEvalOnSelectorParams", "FrameEvalOnSelectorAllParams", "FrameWaitForFunctionParams",
+    "JSHandleEvaluateExpressionParams", "JSHandleEvaluateExpressionHandleParams",
+    "ElementHandleEvalOnSelectorParams", "ElementHandleEvalOnSelectorAllParams",
+    "WorkerEvaluateExpressionParams", "WorkerEvaluateExpressionHandleParams",
+  };
+
+  foreach (var paramsClass in paramsClasses)
+  {
+    AddProtocolField(paramsClass, "isolatedContext", "IsolatedContext", requireValidatorScheme: true);
+  }
+}
+
+// Add the focusControl context option to the generated protocol (patchright: protocol/spec/mixins.yml ContextOptions).
+void PatchProtocolFocusControl()
+{
+  var structsPath = Path.Combine(playwrightPath, "src", "Playwright", "Impl", "Protocol", "Generated", "Structs.cs");
+
+  Console.WriteLine($"Patching IContextOptionsMixin in: {structsPath}");
+
+  var structsCode = File.ReadAllText(structsPath);
+  var root = CSharpSyntaxTree.ParseText(structsCode).GetRoot();
+  var mixin = root.GetInterface("IContextOptionsMixin");
+
+  if (!mixin.Members.OfType<PropertyDeclarationSyntax>().Any(p => p.Identifier.Text == "FocusControl"))
+  {
+    var lastMember = mixin.Members.Last();
+    var newLine = DetectLineEndingStyle(root).ToString();
+    var indentation = lastMember.GetIndentation().ToString();
+    structsCode = structsCode.Insert(lastMember.Span.End, $"{newLine}{newLine}{indentation}bool? FocusControl {{ get; set; }}");
+    File.WriteAllText(structsPath, structsCode);
+  }
+
+  // Every class with the context options. BrowserContextInitializerOptions only comes from the driver, which already
+  // sends focusControl; it needs the property for the interface but has no scheme of its own to extend.
+  foreach (var paramsClass in new[] { "BrowserNewContextParams", "BrowserNewContextForReuseParams", "BrowserTypeLaunchPersistentContextParams", "AndroidDeviceLaunchBrowserParams" })
+  {
+    AddProtocolField(paramsClass, "focusControl", "FocusControl", requireValidatorScheme: true);
+  }
+
+  AddProtocolField("BrowserContextInitializerOptions", "focusControl", "FocusControl", requireValidatorScheme: false);
+}
+
+// Add an optional bool field to a generated protocol class: the property, the IProtocolObject indexer (which the
+// serializer reads) and the optional fields of its validator scheme (which decide what goes on the wire).
+void AddProtocolField(string className, string wireName, string propertyName, bool requireValidatorScheme)
+{
+  var generatedPath = Path.Combine(playwrightPath, "src", "Playwright", "Impl", "Protocol", "Generated");
+  var channelsPath = Path.Combine(generatedPath, "Channels.cs");
+  var validatorPath = Path.Combine(generatedPath, "Validator.cs");
+
+  Console.WriteLine($"Adding protocol field {className}.{wireName}");
+
+  // --- Channels.cs: property and indexer ---
+  var channelsCode = File.ReadAllText(channelsPath);
+  var newLine = channelsCode.Contains("\r\n") ? "\r\n" : "\n";
+  var root = CSharpSyntaxTree.ParseText(channelsCode).GetRoot();
+  var paramsClass = root.DescendantNodes().OfType<ClassDeclarationSyntax>().FirstOrDefault(c => c.Identifier.Text == className)
+    ?? throw new InvalidOperationException($"Protocol class {className} not found in {channelsPath}.");
+
+  if (!paramsClass.Members.OfType<PropertyDeclarationSyntax>().Any(p => p.Identifier.Text == propertyName))
+  {
+    var indexer = paramsClass.Members.OfType<IndexerDeclarationSyntax>().FirstOrDefault()
+      ?? throw new InvalidOperationException($"Protocol class {className} has no IProtocolObject indexer.");
+    var indexerText = indexer.ToString();
+
+    var discardArm = "_ => null,";
+    var discardIndex = indexerText.IndexOf(discardArm, StringComparison.Ordinal);
+    var lastCaseIndex = indexerText.LastIndexOf("case \"", StringComparison.Ordinal);
+    if (discardIndex < 0 || lastCaseIndex < 0)
+    {
+      throw new InvalidOperationException($"Unexpected IProtocolObject indexer shape in {className}.");
+    }
+
+    var memberIndentation = indexer.GetIndentation().ToString();
+    var armIndentation = LineIndentationAt(indexerText, discardIndex);
+    var caseIndentation = LineIndentationAt(indexerText, lastCaseIndex);
+    var lastCaseLineEnd = indexerText.IndexOf(newLine, lastCaseIndex, StringComparison.Ordinal);
+
+    // Apply from the end so earlier offsets stay valid.
+    indexerText = indexerText
+      .Insert(lastCaseLineEnd, $"{newLine}{caseIndentation}case \"{wireName}\": {propertyName} = (bool?)value; break;")
+      .Insert(discardIndex - armIndentation.Length, $"{armIndentation}\"{wireName}\" => {propertyName},{newLine}");
+
+    channelsCode = channelsCode[..indexer.SpanStart]
+      + $"public bool? {propertyName} {{ get; set; }}{newLine}{newLine}{memberIndentation}"
+      + indexerText
+      + channelsCode[indexer.Span.End..];
+
+    File.WriteAllText(channelsPath, channelsCode);
+  }
+
+  // --- Validator.cs: optional field of the scheme ---
+  var validatorCode = File.ReadAllText(validatorPath);
+  var schemeStart = validatorCode.IndexOf($"Scheme[\"{className}\"] = ", StringComparison.Ordinal);
+  if (schemeStart < 0)
+  {
+    if (requireValidatorScheme)
+    {
+      throw new InvalidOperationException($"Validator scheme for {className} not found in {validatorPath}.");
+    }
+
+    return;
+  }
+
+  var schemeEnd = validatorCode.IndexOf("Scheme[\"", schemeStart + 1, StringComparison.Ordinal);
+  if (schemeEnd < 0)
+  {
+    schemeEnd = validatorCode.Length;
+  }
+
+  var scheme = validatorCode[schemeStart..schemeEnd];
+  if (scheme.Contains($"(\"{wireName}\",", StringComparison.Ordinal))
+  {
+    return;
+  }
+
+  var closeIndex = scheme.LastIndexOf("]);", StringComparison.Ordinal);
+  var firstEntryIndex = scheme.IndexOf("(\"", StringComparison.Ordinal);
+  if (closeIndex < 0 || firstEntryIndex < 0)
+  {
+    throw new InvalidOperationException($"Unexpected validator scheme shape for {className}.");
+  }
+
+  var entryIndentation = LineIndentationAt(scheme, firstEntryIndex);
+  var closeIndentation = LineIndentationAt(scheme, closeIndex);
+  var entry = $"{entryIndentation}(\"{wireName}\", TBoolean),{newLine}";
+
+  // A scheme with only required fields gets an optional list: "], [" before the closing "]);".
+  var insertion = scheme.Contains("], [", StringComparison.Ordinal) ? entry : $"{closeIndentation}], [{newLine}{entry}";
+  scheme = scheme.Insert(closeIndex - closeIndentation.Length, insertion);
+
+  File.WriteAllText(validatorPath, validatorCode[..schemeStart] + scheme + validatorCode[schemeEnd..]);
+}
+
+// Add the isolatedContext parameter to the evaluate methods of the client and its interfaces, and send it to the
+// driver (patchright-nodejs: frame/page/locator/jsHandle/elementHandle/workerPatch.ts).
+void PatchImplIsolatedContext()
+{
+  var targets = new (string Type, string[] Methods)[]
+  {
+    ("Frame", ["EvaluateAsync", "EvaluateHandleAsync", "EvalOnSelectorAsync", "EvalOnSelectorAllAsync", "WaitForFunctionAsync"]),
+    ("Page", ["EvaluateAsync", "EvaluateHandleAsync", "EvalOnSelectorAsync", "EvalOnSelectorAllAsync", "WaitForFunctionAsync"]),
+    ("Locator", ["EvaluateAsync", "EvaluateHandleAsync", "EvaluateAllAsync", "WaitForFunctionAsync"]),
+    ("JSHandle", ["EvaluateAsync", "EvaluateHandleAsync"]),
+    ("ElementHandle", ["EvalOnSelectorAsync", "EvalOnSelectorAllAsync"]),
+    ("Worker", ["EvaluateAsync", "EvaluateHandleAsync"]),
+  };
+
+  foreach (var (type, methods) in targets)
+  {
+    var implPath = Path.Combine(playwrightPath, "src", "Playwright", "Impl", $"{type}.cs");
+    Console.WriteLine($"Patching {type} file: {implPath}");
+    File.WriteAllText(implPath, AddIsolatedContextToImplMethods(File.ReadAllText(implPath), type, isolatedContextDefaultValue, methods));
+
+    // The interface only gets the parameter: AddIsolatedContextToMethods finds no calls to patch in declarations.
+    var interfacePath = Path.Combine(playwrightPath, "src", "Playwright", "API", "Generated", $"I{type}.cs");
+    Console.WriteLine($"Patching generated I{type} file: {interfacePath}");
+    var interfaceCode = File.ReadAllText(interfacePath);
+    var patchedInterfaceCode = AddIsolatedContextParamDocs(
+      AddIsolatedContextToMethods(interfaceCode, $"I{type}", isolatedContextDefaultValue, methods), $"I{type}", methods);
+
+    var interfaceRoot = CSharpSyntaxTree.ParseText(patchedInterfaceCode).GetRoot();
+    var unpatched = interfaceRoot.GetInterface($"I{type}").Members.OfType<MethodDeclarationSyntax>()
+      .Where(m => methods.Contains(m.Identifier.Text) && !m.ParameterList.Parameters.Any(p => p.Identifier.Text == "isolatedContext"))
+      .Select(m => m.Identifier.Text)
+      .ToList();
+    if (unpatched.Count > 0 || !methods.All(name => interfaceRoot.GetInterface($"I{type}").GetMethods(name).Any()))
+    {
+      throw new InvalidOperationException($"I{type} was not fully patched with isolatedContext (missing or unpatched: {string.Join(", ", unpatched.DefaultIfEmpty("method not found"))}).");
+    }
+
+    File.WriteAllText(interfacePath, patchedInterfaceCode);
+  }
+}
+
+// Pass focusControl from the options classes to the protocol context options.
+void PatchImplFocusControl()
+{
+  var implPath = Path.Combine(playwrightPath, "src", "Playwright", "Impl");
+
+  // BrowserContext.PrepareBrowserContextParamsAsync fills the context options of every params class (IContextOptionsMixin).
+  var browserContextPath = Path.Combine(implPath, "BrowserContext.cs");
+  Console.WriteLine($"Patching BrowserContext focusControl: {browserContextPath}");
+  var root = CSharpSyntaxTree.ParseText(File.ReadAllText(browserContextPath)).GetRoot();
+  var prepareMethod = root.GetMethods("PrepareBrowserContextParamsAsync").FirstOrDefault()
+    ?? throw new InvalidOperationException("PrepareBrowserContextParamsAsync not found in BrowserContext.cs.");
+  if (!prepareMethod.Body!.Statements.Any(s => AssignsToExpression(s, "contextParams.FocusControl")))
+  {
+    var statements = prepareMethod.Body.Statements.ToList();
+    var anchorIndex = statements.FindIndex(s => AssignsToExpression(s, "contextParams.BaseURL"));
+    if (anchorIndex < 0)
+    {
+      throw new InvalidOperationException("contextParams.BaseURL assignment not found in PrepareBrowserContextParamsAsync.");
+    }
+
+    statements.Insert(anchorIndex + 1, SyntaxFactory.ParseStatement("contextParams.FocusControl = options.FocusControl;").WithTriviaFrom(statements[anchorIndex]));
+    var newBody = prepareMethod.Body.WithStatements(SyntaxFactory.List(statements));
+    root = root.ReplaceNode(prepareMethod, prepareMethod.WithBody(newBody));
+    File.WriteAllText(browserContextPath, root.ToFullString());
+  }
+
+  // BrowserType.LaunchPersistentContextAsync copies its options into a BrowserNewContextOptions one by one.
+  var browserTypePath = Path.Combine(implPath, "BrowserType.cs");
+  Console.WriteLine($"Patching BrowserType focusControl: {browserTypePath}");
+  File.WriteAllText(browserTypePath, AddAssignmentToObjectCreationInMethod(File.ReadAllText(browserTypePath), "LaunchPersistentContextAsync",
+    oc => oc is ObjectCreationExpressionSyntax { Type: IdentifierNameSyntax { Identifier.Text: "BrowserNewContextOptions" } },
+    "FocusControl", "options.FocusControl"));
+
+  // Browser.NewPageAsync copies its options into the options of NewContextAsync one by one.
+  var browserPath = Path.Combine(implPath, "Browser.cs");
+  Console.WriteLine($"Patching Browser focusControl: {browserPath}");
+  File.WriteAllText(browserPath, AddAssignmentToObjectCreationInMethod(File.ReadAllText(browserPath), "NewPageAsync",
+    oc => oc.Parent is ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax invocation } && invocation.Expression.ToString().EndsWith("NewContextAsync", StringComparison.Ordinal),
+    "FocusControl", "options?.FocusControl"));
+}
+
 // Generic method to patch methods by adding async, replacing return with await, and injecting a statement at the beginning.
 static MethodDeclarationSyntax PatchMethodWithInjectedStatement(MethodDeclarationSyntax methodDeclaration, string statementToInject, SyntaxTriviaList indentation, SyntaxTrivia lineEndingStyle)
 {
@@ -1173,6 +1457,187 @@ static string AddIsolatedContextToMethods(string code, string typeName, bool def
   }
 
   return root.ToFullString();
+}
+
+// Playwright .NET 1.65+: add the isolatedContext parameter to client methods (src/Playwright/Impl) and use it.
+// - Calls to the generated channel (e.g. _channel.EvaluateExpressionAsync(new() { ... })) get "IsolatedContext = isolatedContext".
+// - Calls that pass through to another patched method (e.g. _mainFrame.EvaluateAsync(...), h.EvaluateAsync(...) or the
+//   JsonElement overloads) get "isolatedContext: isolatedContext".
+// Every patched overload must contain at least one such call, so an upstream refactor fails loudly instead of silently
+// evaluating in the main world.
+static string AddIsolatedContextToImplMethods(string code, string className, bool defaultValue, IEnumerable<string> methodNames)
+{
+  string[] channelMethods = ["EvaluateExpressionAsync", "EvaluateExpressionHandleAsync", "EvalOnSelectorAsync", "EvalOnSelectorAllAsync", "WaitForFunctionAsync"];
+  string[] passthroughMethods = ["EvaluateAsync", "EvaluateHandleAsync", "EvaluateAllAsync", "EvalOnSelectorAsync", "EvalOnSelectorAllAsync", "WaitForFunctionAsync"];
+
+  var root = CSharpSyntaxTree.ParseText(code).GetRoot();
+  var methodNameList = methodNames.ToList();
+
+  static bool MissingParam(MethodDeclarationSyntax method) => !method.ParameterList.Parameters.Any(p => p.Identifier.Text == "isolatedContext");
+
+  static string? InvokedName(InvocationExpressionSyntax invocation) => invocation.Expression switch
+  {
+    MemberAccessExpressionSyntax memberAccess => memberAccess.Name.Identifier.Text,
+    SimpleNameSyntax simpleName => simpleName.Identifier.Text,
+    _ => null,
+  };
+
+  static bool IsChannelReceiver(InvocationExpressionSyntax invocation)
+    => invocation.Expression is MemberAccessExpressionSyntax memberAccess &&
+       (memberAccess.Expression.ToString().EndsWith("_channel", StringComparison.Ordinal) ||
+        memberAccess.Expression.ToString().EndsWith("_elementChannel", StringComparison.Ordinal));
+
+  foreach (var methodName in methodNameList)
+  {
+    var overloadCount = root.GetClass(className).GetMethods(methodName).Count();
+    if (overloadCount == 0)
+    {
+      throw new InvalidOperationException($"{className}.{methodName} not found.");
+    }
+
+    while (root.GetClass(className).GetMethods(methodName).FirstOrDefault(MissingParam) is { } method)
+    {
+      var channelCalls = method.DescendantNodes().OfType<InvocationExpressionSyntax>()
+        .Where(inv => IsChannelReceiver(inv) && channelMethods.Contains(InvokedName(inv)))
+        .ToList();
+      var passthroughCalls = method.DescendantNodes().OfType<InvocationExpressionSyntax>()
+        .Where(inv => !IsChannelReceiver(inv) && passthroughMethods.Contains(InvokedName(inv)))
+        .ToList();
+
+      if (channelCalls.Count + passthroughCalls.Count == 0)
+      {
+        throw new InvalidOperationException($"{className}.{methodName}: no channel or pass-through call found to forward isolatedContext to.");
+      }
+
+      var patchedMethod = method.ReplaceNodes(channelCalls.Concat(passthroughCalls), (original, rewritten) =>
+      {
+        if (channelCalls.Contains(original))
+        {
+          var paramsArgument = rewritten.ArgumentList.Arguments.FirstOrDefault()?.Expression as BaseObjectCreationExpressionSyntax;
+          if (paramsArgument?.Initializer is null)
+          {
+            throw new InvalidOperationException($"{className}.{methodName}: the params of {InvokedName(original)} are not an object initializer.");
+          }
+
+          return rewritten.ReplaceNode(paramsArgument.Initializer, AddInitializerAssignment(paramsArgument.Initializer, "IsolatedContext", "isolatedContext"));
+        }
+
+        var namedArgument = SyntaxFactory.Argument(SyntaxFactory.IdentifierName("isolatedContext"))
+          .WithNameColon(SyntaxFactory.NameColon(SyntaxFactory.IdentifierName("isolatedContext")).WithLeadingTrivia(SyntaxFactory.Space).WithTrailingTrivia(SyntaxFactory.Space));
+        return rewritten.WithArgumentList(rewritten.ArgumentList.AddArguments(namedArgument));
+      });
+
+      var isolatedContextParam = SyntaxFactory.Parameter(SyntaxFactory.Identifier("isolatedContext"))
+        .WithType(SyntaxFactory.PredefinedType(SyntaxFactory.Token(SyntaxKind.BoolKeyword)).WithTrailingTrivia(SyntaxFactory.Space))
+        .WithDefault(SyntaxFactory.EqualsValueClause(
+          SyntaxFactory.Token(SyntaxKind.EqualsToken).WithLeadingTrivia(SyntaxFactory.Space).WithTrailingTrivia(SyntaxFactory.Space),
+          SyntaxFactory.LiteralExpression(defaultValue ? SyntaxKind.TrueLiteralExpression : SyntaxKind.FalseLiteralExpression)));
+
+      patchedMethod = patchedMethod.WithParameterList(patchedMethod.ParameterList.AddParameters(
+        patchedMethod.ParameterList.Parameters.Count > 0 ? isolatedContextParam.WithLeadingTrivia(SyntaxFactory.Space) : isolatedContextParam));
+
+      root = root.ReplaceNode(method, patchedMethod);
+    }
+  }
+
+  return root.ToFullString();
+}
+
+// Document the isolatedContext parameter on the public interface methods (after the last <param> tag), so the
+// package has IntelliSense for it and the build has no CS1573 warnings.
+static string AddIsolatedContextParamDocs(string code, string interfaceName, IEnumerable<string> methodNames)
+{
+  const string Doc = "<param name=\"isolatedContext\">Patchright: when <c>true</c>, the script runs in an isolated execution context that the page's own scripts cannot see. Pass <c>false</c> to run it in the page's main world, for example to read globals that the page defines.</param>";
+
+  var root = CSharpSyntaxTree.ParseText(code).GetRoot();
+  var newLine = DetectLineEndingStyle(root).ToString();
+  var names = methodNames.ToHashSet();
+
+  var methods = root.GetInterface(interfaceName).Members.OfType<MethodDeclarationSyntax>()
+    .Where(m => names.Contains(m.Identifier.Text) && m.ParameterList.Parameters.Any(p => p.Identifier.Text == "isolatedContext"))
+    .ToList();
+
+  root = root.ReplaceNodes(methods, (original, rewritten) =>
+  {
+    var trivia = rewritten.GetLeadingTrivia().ToFullString();
+    var lastParam = trivia.LastIndexOf("</param>", StringComparison.Ordinal);
+    if (trivia.Contains("name=\"isolatedContext\"", StringComparison.Ordinal) || lastParam < 0)
+    {
+      return rewritten;
+    }
+
+    var lineEnd = trivia.IndexOf('\n', lastParam);
+    var lineStart = trivia.LastIndexOf('\n', lastParam) + 1;
+    var prefix = trivia[lineStart..trivia.IndexOf("///", lineStart, StringComparison.Ordinal)];
+    var insertAt = lineEnd < 0 ? trivia.Length : lineEnd + 1;
+    var newTrivia = trivia.Insert(insertAt, $"{prefix}/// {Doc}{newLine}");
+
+    return rewritten.WithLeadingTrivia(SyntaxFactory.ParseLeadingTrivia(newTrivia));
+  });
+
+  return root.ToFullString();
+}
+
+// Add "name = value" to an object initializer, keeping its single-line or multi-line (trailing comma) style.
+static InitializerExpressionSyntax AddInitializerAssignment(InitializerExpressionSyntax initializer, string name, string value)
+{
+  var expressions = initializer.Expressions;
+  if (expressions.OfType<AssignmentExpressionSyntax>().Any(a => a.Left is IdentifierNameSyntax identifier && identifier.Identifier.Text == name))
+  {
+    return initializer;
+  }
+
+  var assignment = SyntaxFactory.AssignmentExpression(SyntaxKind.SimpleAssignmentExpression, SyntaxFactory.IdentifierName(name), SyntaxFactory.ParseExpression(value))
+    .WithOperatorToken(SyntaxFactory.Token(SyntaxKind.EqualsToken).WithLeadingTrivia(SyntaxFactory.Space).WithTrailingTrivia(SyntaxFactory.Space));
+
+  if (expressions.Count == 0)
+  {
+    return initializer.WithExpressions(SyntaxFactory.SingletonSeparatedList<ExpressionSyntax>(assignment.WithLeadingTrivia(SyntaxFactory.Space).WithTrailingTrivia(SyntaxFactory.Space)));
+  }
+
+  var last = expressions.Last();
+  var separators = expressions.GetSeparators().ToList();
+  var nodes = expressions.ToList();
+
+  if (separators.Count == nodes.Count)
+  {
+    // Multi-line style with a trailing comma: one entry per line.
+    nodes.Add(assignment.WithLeadingTrivia(last.GetLeadingTrivia()));
+    separators.Add(separators[^1]);
+  }
+  else
+  {
+    // Single-line style: "{ A = a, B = b }".
+    nodes[^1] = last.WithTrailingTrivia();
+    nodes.Add(assignment.WithTrailingTrivia(last.GetTrailingTrivia()));
+    separators.Add(SyntaxFactory.Token(SyntaxKind.CommaToken).WithTrailingTrivia(SyntaxFactory.Space));
+  }
+
+  return initializer.WithExpressions(SyntaxFactory.SeparatedList(nodes, separators));
+}
+
+// Add "name = value" to the object initializer in a method that matches the predicate. Throws when it is not found.
+static string AddAssignmentToObjectCreationInMethod(string code, string methodName, Func<BaseObjectCreationExpressionSyntax, bool> predicate, string name, string value)
+{
+  var root = CSharpSyntaxTree.ParseText(code).GetRoot();
+  var method = root.GetMethods(methodName).FirstOrDefault() ?? throw new InvalidOperationException($"{methodName} not found.");
+  var objectCreation = method.DescendantNodes().OfType<BaseObjectCreationExpressionSyntax>().FirstOrDefault(oc => oc.Initializer is not null && predicate(oc))
+    ?? throw new InvalidOperationException($"{methodName}: the expected options object initializer was not found.");
+
+  return root.ReplaceNode(objectCreation.Initializer!, AddInitializerAssignment(objectCreation.Initializer!, name, value)).ToFullString();
+}
+
+// The whitespace at the start of the line that contains the given index.
+static string LineIndentationAt(string text, int index)
+{
+  var lineStart = text.LastIndexOf('\n', Math.Max(0, index - 1)) + 1;
+  var end = lineStart;
+  while (end < text.Length && (text[end] == ' ' || text[end] == '\t'))
+  {
+    end++;
+  }
+
+  return text[lineStart..end];
 }
 
 // Method to add the Patchright init-script marker to route fallback options.

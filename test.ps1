@@ -75,7 +75,7 @@ $replacements = @(
     @('GotoAsync("data:text/html,")', 'GotoAsync("https://deventerprise.com/blank.html")'),
     @('Assert.AreEqual("about:blank", popup.Url)', 'Assert.AreEqual("https://deventerprise.com/blank.html", popup.Url)'),
     @('Assert.AreEqual("about:blank", await page.EvaluateAsync<string>("window.location.href"));', 'Assert.AreEqual("https://deventerprise.com/blank.html", await page.EvaluateAsync<string>("window.location.href"));'),
-    @(' === div', ' === document.querySelector(''div'')'),
+    @(' === div"', ' === document.querySelector(''div'')"'),
     @('Page.EvaluateAsync("() => {}")', 'Page.EvaluateAsync("() => {}", isolatedContext: true)'),
     #@('{protocol}://localhost:{port}', '{protocol}://127.0.0.1:{port}'),
 
@@ -137,6 +137,69 @@ if ($LASTEXITCODE -ne 0) {
 }    
 Write-Host "[OK] Build completed" -ForegroundColor Green
 
+# Playwright .NET 1.65+: the tests are ports of the upstream tests and read their assets, snapshots and registry from
+# .upstream/tests, a microsoft/playwright checkout at the commit in DRIVER_VERSION. Upstream gets it from
+# `./build.sh --build-driver`, which Patchright skips (the driver comes from npm), so fetch only tests/ here.
+$driverVersionFile = ".\playwright-dotnet\DRIVER_VERSION"
+$testFilter = $null
+if (Test-Path $driverVersionFile) {
+    $upstreamCommit = (Get-Content $driverVersionFile -Raw).Trim()
+    if ($upstreamCommit -notmatch '^[0-9a-f]{40}$') {
+        Write-Error "DRIVER_VERSION must hold a microsoft/playwright commit, got '$upstreamCommit'"
+        exit 1
+    }
+
+    Write-Host "`nFetching upstream tests (microsoft/playwright@$upstreamCommit)..." -ForegroundColor Cyan
+    $upstreamDir = ".\playwright-dotnet\.upstream"
+    if (-not (Test-Path (Join-Path $upstreamDir ".git"))) {
+        git clone --filter=blob:none --no-checkout --quiet https://github.com/microsoft/playwright.git $upstreamDir
+        if ($LASTEXITCODE -ne 0) { Write-Error "Failed to clone microsoft/playwright"; exit 1 }
+    }
+    git -C $upstreamDir sparse-checkout set tests
+    git -C $upstreamDir -c advice.detachedHead=false checkout --quiet $upstreamCommit
+    if ($LASTEXITCODE -ne 0) { Write-Error "Failed to check out microsoft/playwright@$upstreamCommit"; exit 1 }
+    Write-Host "[OK] Upstream tests ready" -ForegroundColor Green
+
+    # The ported tests carry the upstream registry identifier as TestCategory (e.g. [UpstreamTest("PA-018 ...")]).
+    # Patchright fixmes upstream tests that conflict with its stealth patches by that same identifier in
+    # utils/modify_tests.ts, so exclude the same tests, taken from the Patchright release of the bundled driver.
+    $patchrightVersion = (Get-Content ".\playwright-dotnet\PATCHRIGHT_DRIVER_VERSION" -Raw).Trim()
+    $modifyTestsUrl = "https://raw.githubusercontent.com/Kaliiiiiiiiii-Vinyzu/patchright/v$patchrightVersion/utils/modify_tests.ts"
+    Write-Host "`nReading Patchright test fixmes from $modifyTestsUrl..." -ForegroundColor Cyan
+    try {
+        $modifyTests = (Invoke-WebRequest -Uri $modifyTestsUrl -UseBasicParsing).Content
+    }
+    catch {
+        Write-Error "Failed to download Patchright's modify_tests.ts for v${patchrightVersion}: $_"
+        exit 1
+    }
+
+    $fixmesStart = $modifyTests.IndexOf("const FIXMES")
+    $fixmesEnd = $modifyTests.IndexOf("const fixmeById")
+    $fileFixmesStart = $modifyTests.IndexOf("const FIXME_FILES")
+    if ($fixmesStart -lt 0 -or $fixmesEnd -le $fixmesStart -or $fileFixmesStart -lt 0) {
+        Write-Error "Unexpected modify_tests.ts layout: FIXMES / FIXME_FILES not found. Update test.ps1."
+        exit 1
+    }
+
+    $fixmeIds = [regex]::Matches($modifyTests.Substring($fixmesStart, $fixmesEnd - $fixmesStart), '"([A-Z]{2}-(?:[A-Z]{2,3}-)?\d{3})"') |
+        ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
+
+    # Whole files, e.g. "tests/page/page-event-console.spec.ts" -> the PageEventConsoleTests class.
+    $fileFixmesBlock = $modifyTests.Substring($fileFixmesStart, $modifyTests.IndexOf("};", $fileFixmesStart) - $fileFixmesStart)
+    $fixmeClasses = [regex]::Matches($fileFixmesBlock, '"tests/[^"]*?([^/"]+)\.spec\.ts"') | ForEach-Object {
+        (($_.Groups[1].Value -split '-') | ForEach-Object { $_.Substring(0, 1).ToUpperInvariant() + $_.Substring(1) }) -join '' | ForEach-Object { "${_}Tests" }
+    }
+
+    if ($fixmeIds.Count -eq 0) {
+        Write-Error "No test identifiers found in Patchright's modify_tests.ts. Update test.ps1."
+        exit 1
+    }
+
+    $testFilter = (@($fixmeIds | ForEach-Object { "TestCategory!=$_" }) + @($fixmeClasses | ForEach-Object { "FullyQualifiedName!~.$_." })) -join '&'
+    Write-Host "[OK] Excluding $($fixmeIds.Count) Patchright fixme tests and $(@($fixmeClasses).Count) test classes ($($fixmeClasses -join ', '))" -ForegroundColor Green
+}
+
 # Step 2: Apply replacements to test files
 Write-Host "`nStep 2: Applying test file modifications..." -ForegroundColor Cyan
 $testDir = ".\playwright-dotnet\src\Playwright.Tests"
@@ -186,7 +249,11 @@ Write-Host "`nStep 4: Running tests..." -ForegroundColor Cyan
 Push-Location ".\playwright-dotnet"
 try {
     git submodule update --init --recursive
-    dotnet test -f net8.0 .\src\Playwright.Tests\Playwright.Tests.csproj --logger:"console;verbosity=normal"
+    $testArgs = @("-f", "net8.0", ".\src\Playwright.Tests\Playwright.Tests.csproj", "--logger:console;verbosity=normal")
+    if ($testFilter) {
+        $testArgs += @("--filter", $testFilter)
+    }
+    dotnet test @testArgs
     $testExitCode = $LASTEXITCODE
     
     if ($testExitCode -eq 0) {
