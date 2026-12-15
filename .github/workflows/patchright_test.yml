@@ -47,10 +47,18 @@ jobs:
       - name: Get versions
         id: versions
         uses: ./.github/actions/get-versions
-      
+
+      - name: Disk space before tests
+        shell: pwsh
+        run: Get-PSDrive -PSProvider FileSystem | Format-Table Name, @{n='FreeGB';e={[math]::Round($_.Free/1GB,1)}}, @{n='UsedGB';e={[math]::Round($_.Used/1GB,1)}}
+
       - name: Run test script
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          # The browsers launched by the tests write profiles and artifacts to %TEMP%. On hosted Windows runners that is
+          # on C:, which the 1.66 test suite fills, crashing the runner. runner.temp lives on the workspace drive.
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         shell: pwsh
         run: |
           $driverVersion = "${{ github.event.inputs.driver_version }}"
@@ -70,6 +78,15 @@ jobs:
             .\test.ps1 -PlaywrightVersion $playwrightVersion
           }
       
+      - name: Disk space after tests
+        if: always()
+        shell: pwsh
+        run: |
+          Get-PSDrive -PSProvider FileSystem | Format-Table Name, @{n='FreeGB';e={[math]::Round($_.Free/1GB,1)}}, @{n='UsedGB';e={[math]::Round($_.Used/1GB,1)}}
+          Get-ChildItem $env:RUNNER_TEMP -Directory -ErrorAction SilentlyContinue |
+            ForEach-Object { [pscustomobject]@{ Name = $_.Name; SizeMB = [math]::Round((Get-ChildItem $_.FullName -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum/1MB) } } |
+            Sort-Object SizeMB -Descending | Select-Object -First 15 | Format-Table
+
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v4
