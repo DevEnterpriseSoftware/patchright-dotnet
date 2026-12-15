@@ -198,6 +198,27 @@ if (Test-Path $driverVersionFile) {
 
     $testFilter = (@($fixmeIds | ForEach-Object { "TestCategory!=$_" }) + @($fixmeClasses | ForEach-Object { "FullyQualifiedName!~.$_." })) -join '&'
     Write-Host "[OK] Excluding $($fixmeIds.Count) Patchright fixme tests and $(@($fixmeClasses).Count) test classes ($($fixmeClasses -join ', '))" -ForegroundColor Green
+
+    # .NET-only tests (src/Playwright.Tests/DotNet) are not in Patchright's modify_tests.ts. These wait for console
+    # events, which Patchright disables (Console.enable leak), so they can only time out. The two "WhileDriverIsSending
+    # Events" tests are worse: they start an endless console.log flood and leave the browser running when they time
+    # out, which exhausted the memory of the CI runner and crashed the whole run.
+    $consoleDotNetTests = @(
+        'PlaywrightDisposeTests.ShouldDisposeWhileDriverIsSendingEvents',
+        'PlaywrightDisposeTests.ShouldDisposeFromEventHandlerWhileDriverIsSendingEvents',
+        'ThreadingModelTests.EventHandlersRunOnTheDispatcherThread',
+        'ThreadingModelTests.EventHandlersDoNotSeeTheAsyncLocalValuesOfTheCallerOfCreateAsync',
+        'ThreadingModelTests.AwaitingInsideAnEventHandlerResumesOffTheDispatcherThread',
+        'ThreadingModelTests.BlockingInAnEventHandlerStallsTheConnection',
+        'ThreadingModelTests.RunAndWaitForActionRunsOffTheDispatcherThread',
+        'ThreadingModelTests.ToPassCallbackRunsOffTheDispatcherThread',
+        'ThreadingModelTests.RemovedHandlerIsNotCalledForEventsThatAreAlreadyQueued',
+        'ThreadingModelTests.HandlersAddedAndRemovedFromManyThreadsAreAllKept',
+        'ThreadingModelTests.RunAndWaitForActionThatThrowsAfterTheEventDoesNotBreakTheConnection',
+        'ThreadingModelTests.ThrowingInAnEventHandlerClosesTheConnection'
+    )
+    $testFilter += '&' + (($consoleDotNetTests | ForEach-Object { "FullyQualifiedName!=Microsoft.Playwright.Tests.DotNet.$_" }) -join '&')
+    Write-Host "[OK] Excluding $($consoleDotNetTests.Count) .NET-only tests that need console events" -ForegroundColor Green
 }
 
 # Step 2: Apply replacements to test files
