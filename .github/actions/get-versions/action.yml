@@ -8,8 +8,8 @@ inputs:
       playwright_unsupported_newer and the outputs below are capped to this line. Bump this once a new
       upstream line is supported. Leave empty to always use the latest release.
     required: false
-    # Playwright .NET 1.65/1.66 restructured the client (Core/ -> Impl/) and the driver build; the patches need porting.
-    default: '1.64'
+    # Patchright.cs supports both the <= 1.64 client (Core/) and the 1.65+ client (Impl/, utils/build_driver.js).
+    default: '1.66'
 
 outputs:
   playwright_version:
