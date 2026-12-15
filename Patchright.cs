@@ -94,6 +94,7 @@ try
     PatchImplIsolatedContext();
     PatchOptionsClasses();
     PatchImplFocusControl();
+    PatchImplDialogAutoHandling();
   }
 }
 catch (Exception ex)
@@ -1156,6 +1157,42 @@ void PatchImplFocusControl()
   File.WriteAllText(browserPath, AddAssignmentToObjectCreationInMethod(File.ReadAllText(browserPath), "NewPageAsync",
     oc => oc.Parent is ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax invocation } && invocation.Expression.ToString().EndsWith("NewContextAsync", StringComparison.Ordinal),
     "FocusControl", "options?.FocusControl"));
+}
+
+// Patchright (patchright.patch, playwright-core/src/client/browserContext.ts) wraps the client's own accept/dismiss of a dialog that has no
+// listener in _wrapApiCall(..., { internal: true }). Without it the Patchright driver traces the automatic dismiss as a
+// "Dismiss dialog" action (upstream test TR-002 "should use the correct title for event driven callbacks").
+void PatchImplDialogAutoHandling()
+{
+  var browserContextPath = Path.Combine(playwrightPath, "src", "Playwright", "Impl", "BrowserContext.cs");
+  Console.WriteLine($"Patching BrowserContext dialog auto-handling: {browserContextPath}");
+
+  var replacements = new (string From, string To)[]
+  {
+    ("dialog.AcceptAsync(new(), TimeoutSettings.NoTimeout).IgnoreException();",
+     "dialogObject.WrapApiCallAsync(() => dialog.AcceptAsync(new(), TimeoutSettings.NoTimeout), new() { Internal = true }).IgnoreException();"),
+    ("dialog.DismissAsync(new(), TimeoutSettings.NoTimeout).IgnoreException();",
+     "dialogObject.WrapApiCallAsync(() => dialog.DismissAsync(new(), TimeoutSettings.NoTimeout), new() { Internal = true }).IgnoreException();"),
+  };
+
+  var content = File.ReadAllText(browserContextPath);
+  foreach (var (from, to) in replacements)
+  {
+    if (content.Contains(to, StringComparison.Ordinal))
+    {
+      continue;
+    }
+
+    var count = content.Split(from).Length - 1;
+    if (count != 1)
+    {
+      throw new InvalidOperationException($"Expected '{from}' once in {browserContextPath}, found it {count} times. Playwright has probably changed the dialog handling.");
+    }
+
+    content = content.Replace(from, to, StringComparison.Ordinal);
+  }
+
+  File.WriteAllText(browserContextPath, content);
 }
 
 // Generic method to patch methods by adding async, replacing return with await, and injecting a statement at the beginning.

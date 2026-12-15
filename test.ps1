@@ -230,6 +230,14 @@ if (Test-Path $driverVersionFile) {
     $testFilter += '&' + (($rewrittenTests | ForEach-Object { "TestCategory!=$_" }) -join '&')
     Write-Host "[OK] Excluding $($rewrittenTests.Count) tests that Patchright rewrites ($($rewrittenTests -join ', '))" -ForegroundColor Green
 
+    # Upstream tests that Patchright's own CI never runs (it runs the library tests with PWTEST_MODE=driver, and these
+    # skip any mode other than 'default'), and that fail because of a Patchright driver difference.
+    $untestedByPatchright = @(
+        'MC-011' # Patchright's binding wrapper (driver_patches/pageBindingPatch.ts) has no 'binding "x" has been removed' error
+    )
+    $testFilter += '&' + (($untestedByPatchright | ForEach-Object { "TestCategory!=$_" }) -join '&')
+    Write-Host "[OK] Excluding $($untestedByPatchright.Count) tests that Patchright does not run ($($untestedByPatchright -join ', '))" -ForegroundColor Green
+
     # tests/config/remote-server-impl.js (launchServer, multiclient, signals tests) runs require('playwright-core') from
     # .upstream/tests. Upstream resolves it from its workspace; here only tests/ is checked out. Patchright runs these
     # tests against its patched core, so make the bundled patchright-core resolvable under that name.
