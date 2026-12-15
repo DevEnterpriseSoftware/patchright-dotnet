@@ -2,9 +2,16 @@
 
 This is the .NET version of the items listed in https://github.com/Kaliiiiiiiiii-Vinyzu/patchright/issues/30
 
+> [!NOTE]
+> This page and the `$replacements` list in `test.ps1` apply to the hand-written test suite of Playwright .NET **1.64 and older**.
+> From 1.65, the tests are line-by-line ports of the upstream tests, identified by upstream test IDs (e.g. `PO-023`).
+> `test.ps1` then excludes the tests that Patchright's own [`utils/modify_tests.ts`](https://github.com/Kaliiiiiiiiii-Vinyzu/patchright/blob/main/utils/modify_tests.ts)
+> fixmes, plus the few .NET-specific exclusions listed in `test.ps1`, and applies no find/replace operations.
+
 The tests below can be ignored and may or may not be fixed one day.
 
-You can perform the following find/replace operations to make a lot of tests pass:
+For Playwright .NET 1.64 and older, you can perform the following find/replace operations to make a lot of tests pass.
+Do not use them from 1.65: they turn same-origin `about:blank` popups into cross-origin pages and break the ported tests.
 ```
 window.open('about:blank') -> window.open('https://www.google.com/blank.html')
 GotoAsync("about:blank") -> GotoAsync("https://www.google.com/blank.html")

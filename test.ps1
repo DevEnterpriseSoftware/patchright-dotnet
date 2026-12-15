@@ -219,12 +219,41 @@ if (Test-Path $driverVersionFile) {
     )
     $testFilter += '&' + (($consoleDotNetTests | ForEach-Object { "FullyQualifiedName!=Microsoft.Playwright.Tests.DotNet.$_" }) -join '&')
     Write-Host "[OK] Excluding $($consoleDotNetTests.Count) .NET-only tests that need console events" -ForegroundColor Green
+
+    # Upstream tests that Patchright rewrites in the WORKAROUNDS of modify_tests.ts instead of fixmeing them. The rewrites
+    # are TypeScript and are not ported to the C# tests, so exclude the tests.
+    $rewrittenTests = @(
+        'CK-054', # waits for a console message; Patchright reads a window flag instead
+        'CL-083', # collects mouse events through console.log; Patchright collects them in window.entries instead
+        'PO-023'  # init scripts reach an in-process popup only once it loads; Patchright waits for the popup to load
+    )
+    $testFilter += '&' + (($rewrittenTests | ForEach-Object { "TestCategory!=$_" }) -join '&')
+    Write-Host "[OK] Excluding $($rewrittenTests.Count) tests that Patchright rewrites ($($rewrittenTests -join ', '))" -ForegroundColor Green
+
+    # tests/config/remote-server-impl.js (launchServer, multiclient, signals tests) runs require('playwright-core') from
+    # .upstream/tests. Upstream resolves it from its workspace; here only tests/ is checked out. Patchright runs these
+    # tests against its patched core, so make the bundled patchright-core resolvable under that name.
+    $driverPackageDir = ".\playwright-dotnet\src\Playwright\.drivers\package"
+    $upstreamCoreDir = Join-Path $upstreamDir "node_modules\playwright-core"
+    if (-not (Test-Path (Join-Path $driverPackageDir "package.json"))) {
+        Write-Error "Driver package not found at $driverPackageDir"
+        exit 1
+    }
+    if (Test-Path $upstreamCoreDir) {
+        Remove-Item -Path $upstreamCoreDir -Recurse -Force
+    }
+    New-Item -ItemType Directory -Path (Split-Path $upstreamCoreDir) -Force | Out-Null
+    Copy-Item -Path $driverPackageDir -Destination $upstreamCoreDir -Recurse
+    Write-Host "[OK] patchright-core available as playwright-core for the upstream test helpers" -ForegroundColor Green
 }
 
 # Step 2: Apply replacements to test files
+# Only for the hand-written tests of Playwright .NET <= 1.64. The 1.65+ tests are ports of the upstream tests and follow
+# Patchright's modify_tests.ts (the filter above). Patchright runs them without the about:blank rewrites, which on 1.65+
+# turn same-origin popups into cross-origin pages and break the tests that read them (PO-020, PO-025, PO-028, BC-067...).
 Write-Host "`nStep 2: Applying test file modifications..." -ForegroundColor Cyan
 $testDir = ".\playwright-dotnet\src\Playwright.Tests"
-$csFiles = Get-ChildItem -Path $testDir -Filter "*.cs" -Recurse
+$csFiles = if ($testFilter) { @() } else { Get-ChildItem -Path $testDir -Filter "*.cs" -Recurse }
 
 $totalReplacements = 0
 foreach ($file in $csFiles) {
