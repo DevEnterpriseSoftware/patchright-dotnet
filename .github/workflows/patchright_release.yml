@@ -316,26 +316,37 @@ jobs:
     needs: [check-versions, build]
     if: needs.check-versions.outputs.should_build == 'true' && github.event.inputs.nuget_publish == 'true' && needs.check-versions.outputs.nuget_exists != 'true'
     runs-on: ubuntu-latest
-    
+    # Trusted publishing: NuGet/login exchanges the GitHub OIDC token for a short-lived API key.
+    permissions:
+      id-token: write   # Required for NuGet/login (OIDC)
+      contents: read
+
     steps:
       - name: Download NuGet package
         uses: actions/download-artifact@v4
         with:
           name: nuget-package
           path: nuget
-      
+
       - name: Setup .NET SDK
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
-      
+
+      # Keep this right before the push: the issued key is only valid for about an hour.
+      - name: NuGet login (OIDC)
+        id: nuget-login
+        uses: NuGet/login@v1
+        with:
+          user: ${{ secrets.NUGET_USER }}  # nuget.org profile name, not email
+
       - name: Publish to NuGet.org
         run: |
           PACKAGE=$(ls nuget/*.nupkg | head -1)
           echo "Publishing package: $PACKAGE"
-          
+
           dotnet nuget push "$PACKAGE" \
-            --api-key ${{ secrets.NUGET_API_KEY }} \
+            --api-key ${{ steps.nuget-login.outputs.NUGET_API_KEY }} \
             --source https://api.nuget.org/v3/index.json \
             --skip-duplicate
           
